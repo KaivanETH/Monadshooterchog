@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Monad Shooter"
+version = "1.0.0"
+id = "artifacts/monad-shooter"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25503
+
+[services.development]
+run = "pnpm --filter @workspace/monad-shooter run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/monad-shooter", "run", "build" ]
+publicDir = "artifacts/monad-shooter/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25503"
+BASE_PATH = "/"
