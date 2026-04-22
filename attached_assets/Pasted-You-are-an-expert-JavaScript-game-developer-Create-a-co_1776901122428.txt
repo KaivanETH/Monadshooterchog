@@ -1,0 +1,169 @@
+You are an expert JavaScript game developer.
+
+Create a complete 2D top-down shooter game using HTML5 Canvas, vanilla JavaScript, and Firebase Firestore for leaderboard.
+
+========================
+🎮 GAME CONCEPT
+========================
+Theme: Monad universe
+
+Player:
+- Name: Chog
+- Type: spaceship-style character
+- Controlled with keyboard (WASD or arrow keys)
+- Shoots bullets automatically or with spacebar
+
+Enemies:
+1. Shramp
+   - Low HP
+   - Fast
+   - Moves straight downward
+
+2. Bob
+   - Medium HP
+   - Medium speed
+   - Moves in zig-zag pattern
+
+3. Moncock
+   - High HP
+   - Medium speed
+   - Moves straight but occasionally dashes toward player
+
+4. Emonad
+   - Very high HP
+   - Medium-fast
+   - Actively chases player (tracking movement)
+
+========================
+🧠 GAMEPLAY FEATURES
+========================
+- Player movement
+- Shooting system (bullets)
+- Enemy spawning system (increasing difficulty over time)
+- Collision detection:
+  - Bullet vs enemy
+  - Enemy vs player
+- Health system (player HP)
+- Score system:
+  - Shramp = 10
+  - Bob = 20
+  - Moncock = 40
+  - Emonad = 100
+
+- Game over system
+- Restart button
+
+========================
+📈 DIFFICULTY SYSTEM
+========================
+Enemy spawn based on survival time:
+- 0–10 sec: Shramp only
+- 10–20 sec: Shramp + Bob
+- 20–40 sec: + Moncock
+- 40+ sec: include Emonad
+
+Increase spawn rate over time.
+
+========================
+🎨 ASSETS
+========================
+Load images from /assets folder:
+
+- assets/chog.png
+- assets/shramp.png
+- assets/bob.png
+- assets/moncock.png
+- assets/emonad.png
+
+Render all characters using drawImage()
+
+Fallback:
+If image fails to load, draw simple rectangles.
+
+========================
+🧱 PROJECT STRUCTURE
+========================
+/project
+  index.html
+  style.css
+  game.js
+  firebase.js
+  /assets
+    chog.png
+    shramp.png
+    bob.png
+    moncock.png
+    emonad.png
+
+========================
+🔥 GAME LOOP
+========================
+Use requestAnimationFrame:
+- update()
+- render()
+
+========================
+🏆 LEADERBOARD (Firebase)
+========================
+Use Firebase Firestore.
+
+Requirements:
+- Input player name on game over
+- Save score to Firestore
+- Fetch top 10 scores
+- Display leaderboard on screen
+
+========================
+🔐 ANTI-CHEAT (BASIC)
+========================
+- Only submit score at game over
+- Include:
+  - score
+  - survival time
+- Reject if score/time ratio is unrealistic
+- Do not trust client blindly
+
+========================
+💾 FIREBASE SETUP
+========================
+Explain clearly:
+1. How to create Firebase project
+2. Enable Firestore
+3. Where to paste config in firebase.js
+
+========================
+🎯 CODE QUALITY
+========================
+- Clean and modular code
+- Use functions and objects
+- Comment important parts
+- Beginner-friendly
+
+========================
+🎨 UI
+========================
+- Show:
+  - Score
+  - Player HP
+  - Survival time
+- Game Over screen:
+  - Final score
+  - Input name
+  - Submit button
+  - Leaderboard display
+
+========================
+⚡ EXTRA
+========================
+- Add simple particle effect when enemy dies
+- Smooth movement
+- Basic sound support (optional)
+
+========================
+📦 OUTPUT
+========================
+Provide:
+1. Full source code (ALL FILES)
+2. Explanation of each file
+3. How to run in Replit
+4. How to deploy to GitHub
