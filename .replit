@@ -30,3 +30,8 @@ externalPort = 80
 [[ports]]
 localPort = 25503
 externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+VITE_FIREBASE_API_KEY = "AIzaSyCfbPoyVW0qQZAZUj2dLF9Mi2moO9rXQJM"
