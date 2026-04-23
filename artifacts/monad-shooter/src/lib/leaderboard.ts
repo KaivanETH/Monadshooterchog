@@ -56,6 +56,27 @@ export function isScoreLegit(score: number, time: number): boolean {
   return ratio <= 200;
 }
 
+export type SubmitStatus = "remote" | "local" | "rejected";
+
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms}ms`)),
+      ms,
+    );
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 export async function getLeaderboard(): Promise<LeaderboardEntry[]> {
   const db = getDb();
   if (db) {
@@ -65,8 +86,8 @@ export async function getLeaderboard(): Promise<LeaderboardEntry[]> {
         orderBy("score", "desc"),
         limit(MAX_ENTRIES),
       );
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => {
+      const snap = await withTimeout(getDocs(q), 6000, "Firestore read");
+      const remote: LeaderboardEntry[] = snap.docs.map((d) => {
         const data = d.data() as Partial<LeaderboardEntry> & {
           ts?: number | { toMillis?: () => number };
         };
@@ -84,8 +105,20 @@ export async function getLeaderboard(): Promise<LeaderboardEntry[]> {
           ts,
         };
       });
+      // Merge remote + local so local-only entries still appear if Firestore is empty
+      const merged = [...remote, ...readLocal()];
+      const seen = new Set<string>();
+      const unique = merged.filter((e) => {
+        const key = `${e.name}|${e.score}|${e.time}|${e.ts}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      return unique
+        .sort((a, b) => b.score - a.score)
+        .slice(0, MAX_ENTRIES);
     } catch (err) {
-      console.error("Firestore getLeaderboard failed, falling back:", err);
+      console.error("[leaderboard] Firestore read failed, using local:", err);
       return readLocal();
     }
   }
@@ -96,10 +129,11 @@ export async function submitScore(
   name: string,
   score: number,
   time: number,
-): Promise<LeaderboardEntry[]> {
+): Promise<{ entries: LeaderboardEntry[]; status: SubmitStatus; error?: string }> {
   const cleanName = (name || "Player").trim().slice(0, 16) || "Player";
   if (!isScoreLegit(score, time)) {
-    return getLeaderboard();
+    const entries = await getLeaderboard();
+    return { entries, status: "rejected", error: "Score rejected by anti-cheat check." };
   }
   const entry: LeaderboardEntry = {
     name: cleanName,
@@ -108,27 +142,36 @@ export async function submitScore(
     ts: Date.now(),
   };
 
+  // 1) Always write to local first so the user immediately sees their score.
+  const localNext = [...readLocal(), entry]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_ENTRIES);
+  writeLocal(localNext);
+
   const db = getDb();
-  if (db) {
-    try {
-      await addDoc(collection(db, COLLECTION), {
+  if (!db) {
+    return { entries: localNext, status: "local" };
+  }
+
+  // 2) Try Firestore with a timeout so a hanging request doesn't block the UI.
+  try {
+    await withTimeout(
+      addDoc(collection(db, COLLECTION), {
         name: entry.name,
         score: entry.score,
         time: entry.time,
         ts: serverTimestamp(),
-      });
-      return getLeaderboard();
-    } catch (err) {
-      console.error("Firestore submitScore failed, falling back:", err);
-    }
+      }),
+      8000,
+      "Firestore write",
+    );
+    const entries = await getLeaderboard();
+    return { entries, status: "remote" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[leaderboard] Firestore write failed:", err);
+    return { entries: localNext, status: "local", error: msg };
   }
-
-  // local fallback
-  const next = [...readLocal(), entry]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_ENTRIES);
-  writeLocal(next);
-  return next;
 }
 
 export { isFirebaseConfigured };
