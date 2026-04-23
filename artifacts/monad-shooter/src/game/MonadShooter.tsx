@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   getLeaderboard,
+  isFirebaseConfigured,
   submitScore,
   type LeaderboardEntry,
 } from "@/lib/leaderboard";
@@ -124,7 +125,13 @@ export default function MonadShooter() {
   }, [gameState]);
 
   useEffect(() => {
-    setLeaderboard(getLeaderboard());
+    let cancelled = false;
+    getLeaderboard().then((entries) => {
+      if (!cancelled) setLeaderboard(entries);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -525,11 +532,11 @@ export default function MonadShooter() {
     }
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     if (submitted) return;
-    const next = submitScore(name, finalScore, finalTime);
-    setLeaderboard(next);
     setSubmitted(true);
+    const next = await submitScore(name, finalScore, finalTime);
+    setLeaderboard(next);
   }
 
   return (
@@ -753,7 +760,9 @@ export default function MonadShooter() {
             </ol>
           )}
           <div style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)", fontSize: 11, opacity: 0.6, lineHeight: 1.5 }}>
-            Scores save locally. To use Firebase, see README.md.
+            {isFirebaseConfigured()
+              ? "Global leaderboard powered by Firebase."
+              : "Scores save locally. Add VITE_FIREBASE_API_KEY for global scores."}
           </div>
         </aside>
       </div>
