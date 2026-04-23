@@ -95,7 +95,10 @@ export default function MonadShooter() {
   const [finalTime, setFinalTime] = useState(0);
   const [name, setName] = useState("");
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [submitted, setSubmitted] = useState(false);
+  const [submitState, setSubmitState] = useState<
+    "idle" | "submitting" | "remote" | "local" | "rejected"
+  >("idle");
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Refs for the game loop (avoid re-renders inside loop)
   const stateRef = useRef<GameState>("menu");
@@ -207,7 +210,8 @@ export default function MonadShooter() {
     timeRef.current = 0;
     spawnTimerRef.current = 0;
     setHud({ score: 0, hp: 100, time: 0 });
-    setSubmitted(false);
+    setSubmitState("idle");
+    setSubmitError(null);
   }
 
   function startGame() {
@@ -533,10 +537,13 @@ export default function MonadShooter() {
   }
 
   async function handleSubmit() {
-    if (submitted) return;
-    setSubmitted(true);
-    const next = await submitScore(name, finalScore, finalTime);
-    setLeaderboard(next);
+    if (submitState === "submitting" || submitState === "remote") return;
+    setSubmitState("submitting");
+    setSubmitError(null);
+    const result = await submitScore(name, finalScore, finalTime);
+    setLeaderboard(result.entries);
+    setSubmitState(result.status);
+    setSubmitError(result.error ?? null);
   }
 
   return (
@@ -671,7 +678,7 @@ export default function MonadShooter() {
                 <p style={{ margin: "4px 0 12px", fontSize: 13, opacity: 0.8 }}>
                   Survived: {finalTime}s
                 </p>
-                {!submitted ? (
+                {submitState !== "remote" && submitState !== "local" && (
                   <div
                     style={{
                       display: "flex",
@@ -685,15 +692,46 @@ export default function MonadShooter() {
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Your name"
                       maxLength={16}
+                      disabled={submitState === "submitting"}
                       style={inputStyle()}
                     />
-                    <button onClick={handleSubmit} style={primaryBtnStyle()}>
-                      SUBMIT
+                    <button
+                      onClick={handleSubmit}
+                      style={primaryBtnStyle()}
+                      disabled={submitState === "submitting"}
+                    >
+                      {submitState === "submitting" ? "SAVING..." : "SUBMIT"}
                     </button>
                   </div>
-                ) : (
+                )}
+                {submitState === "remote" && (
                   <p style={{ fontSize: 12, color: "#5cf07a", marginBottom: 12 }}>
-                    Score saved!
+                    Score saved to global leaderboard!
+                  </p>
+                )}
+                {submitState === "local" && (
+                  <div style={{ marginBottom: 12 }}>
+                    <p style={{ fontSize: 12, color: "#ffe46b", margin: "0 0 4px" }}>
+                      Saved locally — Firebase write failed.
+                    </p>
+                    {submitError && (
+                      <p
+                        style={{
+                          fontSize: 10,
+                          color: "#ff8aab",
+                          opacity: 0.85,
+                          margin: 0,
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {submitError}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {submitState === "rejected" && (
+                  <p style={{ fontSize: 12, color: "#ff6b8a", marginBottom: 12 }}>
+                    {submitError || "Score rejected."}
                   </p>
                 )}
                 <button onClick={startGame} style={secondaryBtnStyle()}>
