@@ -1,0 +1,109 @@
+You are an experienced JavaScript game developer.
+
+IMPORTANT:
+I already have a working 2D top-down shooter game.
+DO NOT rewrite the entire project.
+ONLY ADD new features and MODIFY minimal parts of the existing code.
+
+Keep everything that already works:
+- player movement
+- shooting system
+- enemy system
+- Firebase leaderboard
+- UI layout
+
+========================
+👑 ADD BOSS SYSTEM (EMONAD)
+========================
+- Turn "Emonad" into a boss enemy
+- Spawn boss every 30 seconds (based on survival time)
+
+Boss behavior:
+- Moves toward player (tracking)
+- Slow movement
+- Performs a dash every 3–5 seconds
+- Optional: shoots slow projectiles
+
+Balance:
+- Challenging but fair
+- Avoid overwhelming difficulty
+
+Boss reward:
+- Score reward: 200–300
+- Guaranteed power-up drop
+
+========================
+🎁 ADD POWER-UP SYSTEM
+========================
+Add random drops when enemies die:
+
+Base drop chance: 15–20%
+Boss drop: 100%
+
+Power-ups:
+
+1. Shield
+- Absorbs 1 hit
+- Show visual effect around player
+
+2. Triple Shot
+- Player shoots 3 bullets
+- Duration: 5 seconds
+
+3. Speed Boost
+- Increase player movement speed
+- Duration: 5 seconds
+
+Rules:
+- Power-ups are temporary
+- Prevent infinite stacking
+- Use timers
+
+========================
+💥 ADD HIT EFFECTS
+========================
+- When bullet hits enemy:
+  - Flash effect
+  - Small particle burst
+
+- When player is hit:
+  - Brief screen flash
+
+========================
+📳 ADD SCREEN SHAKE
+========================
+- Small shake when:
+  - Player takes damage
+  - Boss spawns
+  - Boss dies
+
+Keep it subtle and short
+
+========================
+🔊 ADD SOUND EFFECTS
+========================
+Add simple sounds:
+- shooting
+- enemy hit
+- enemy death
+- player hit
+- boss spawn
+
+Use lightweight audio files
+
+========================
+🧠 IMPLEMENTATION RULES
+========================
+- Do NOT break existing functions
+- Add new functions instead of rewriting
+- Keep code modular:
+  - boss logic separate
+  - power-up logic separate
+- Comment all new code clearly
+
+========================
+📦 OUTPUT FORMAT
+========================
+1. Show ONLY the modified or new parts of code
+2. Clearly explain where to paste each part
+3. Do NOT resend the entire project

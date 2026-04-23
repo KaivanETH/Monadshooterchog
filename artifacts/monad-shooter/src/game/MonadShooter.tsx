@@ -29,6 +29,12 @@ type Enemy = {
   // per-type state
   zigPhase?: number;
   dashCooldown?: number;
+  // boss-specific
+  isBoss?: boolean;
+  bossDashTimer?: number; // seconds until next dash
+  bossDashing?: number; // seconds of dash remaining
+  // visual hit flash (shared)
+  flash?: number;
 };
 
 type Particle = {
@@ -39,6 +45,31 @@ type Particle = {
   color: string;
   size: number;
 };
+
+// === POWER-UPS ===
+type PowerUpKind = "shield" | "triple" | "speed";
+type PowerUp = {
+  kind: PowerUpKind;
+  pos: Vec;
+  vel: Vec;
+  size: number;
+  alive: boolean;
+  life: number; // despawn timer
+};
+
+const POWERUP_COLORS: Record<PowerUpKind, string> = {
+  shield: "#4ad6ff",
+  triple: "#ffe46b",
+  speed: "#5cf07a",
+};
+const POWERUP_LABELS: Record<PowerUpKind, string> = {
+  shield: "S",
+  triple: "3x",
+  speed: ">>",
+};
+const POWERUP_DURATION = 5; // seconds for triple/speed
+const POWERUP_DROP_CHANCE = 0.18; // 18% from regular enemies
+const BOSS_SPAWN_INTERVAL = 30; // seconds
 
 type GameState = "menu" | "playing" | "gameover";
 
@@ -112,13 +143,22 @@ export default function MonadShooter() {
     maxHp: 100,
     fireCooldown: 0,
     iframes: 0,
+    // === power-up state ===
+    shield: false,
+    tripleTimer: 0,
+    speedTimer: 0,
   });
   const bulletsRef = useRef<Bullet[]>([]);
   const enemiesRef = useRef<Enemy[]>([]);
   const particlesRef = useRef<Particle[]>([]);
+  const powerupsRef = useRef<PowerUp[]>([]);
   const scoreRef = useRef(0);
   const timeRef = useRef(0);
   const spawnTimerRef = useRef(0);
+  const bossSpawnTimerRef = useRef(BOSS_SPAWN_INTERVAL);
+  const screenShakeRef = useRef(0); // remaining shake intensity
+  const hitFlashRef = useRef(0); // remaining player-hit screen flash time
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const starsRef = useRef<{ x: number; y: number; s: number; v: number }[]>(
     [],
   );
@@ -202,16 +242,119 @@ export default function MonadShooter() {
       maxHp: 100,
       fireCooldown: 0,
       iframes: 0,
+      shield: false,
+      tripleTimer: 0,
+      speedTimer: 0,
     };
     bulletsRef.current = [];
     enemiesRef.current = [];
     particlesRef.current = [];
+    powerupsRef.current = [];
     scoreRef.current = 0;
     timeRef.current = 0;
     spawnTimerRef.current = 0;
+    bossSpawnTimerRef.current = BOSS_SPAWN_INTERVAL;
+    screenShakeRef.current = 0;
+    hitFlashRef.current = 0;
     setHud({ score: 0, hp: 100, time: 0 });
     setSubmitState("idle");
     setSubmitError(null);
+  }
+
+  // === SOUND (lightweight WebAudio synth, no asset files) ===
+  function getAudio(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    if (!audioCtxRef.current) {
+      try {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (Ctx) audioCtxRef.current = new Ctx();
+      } catch {
+        return null;
+      }
+    }
+    return audioCtxRef.current;
+  }
+  function playTone(
+    freq: number,
+    dur: number,
+    type: OscillatorType = "square",
+    gain = 0.06,
+    sweepTo?: number,
+  ) {
+    const ctx = getAudio();
+    if (!ctx) return;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    if (sweepTo !== undefined) {
+      osc.frequency.exponentialRampToValueAtTime(
+        Math.max(40, sweepTo),
+        ctx.currentTime + dur,
+      );
+    }
+    g.gain.setValueAtTime(gain, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+    osc.connect(g).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + dur);
+  }
+  const sfx = {
+    shoot: () => playTone(880, 0.05, "square", 0.03, 660),
+    hit: () => playTone(420, 0.06, "square", 0.04, 320),
+    death: () => playTone(220, 0.18, "sawtooth", 0.06, 80),
+    playerHit: () => playTone(140, 0.25, "sawtooth", 0.09, 60),
+    bossSpawn: () => {
+      playTone(110, 0.4, "sawtooth", 0.1, 220);
+      setTimeout(() => playTone(80, 0.5, "sawtooth", 0.1, 180), 120);
+    },
+    pickup: () => playTone(880, 0.12, "triangle", 0.06, 1500),
+  };
+
+  // === POWER-UPS ===
+  function spawnPowerUp(x: number, y: number, kind?: PowerUpKind) {
+    const kinds: PowerUpKind[] = ["shield", "triple", "speed"];
+    const k = kind ?? kinds[Math.floor(Math.random() * kinds.length)];
+    powerupsRef.current.push({
+      kind: k,
+      pos: { x, y },
+      vel: { x: 0, y: 80 },
+      size: 22,
+      alive: true,
+      life: 8,
+    });
+  }
+  function applyPowerUp(kind: PowerUpKind) {
+    const player = playerRef.current;
+    if (kind === "shield") player.shield = true;
+    else if (kind === "triple") player.tripleTimer = POWERUP_DURATION;
+    else if (kind === "speed") player.speedTimer = POWERUP_DURATION;
+    sfx.pickup();
+  }
+
+  // === BOSS ===
+  function spawnBoss() {
+    const cfg = ENEMY_CONFIG.emonad;
+    const bossSize = 96; // bigger than normal emonad
+    const boss: Enemy = {
+      type: "emonad",
+      pos: { x: VIEW_W / 2, y: -bossSize },
+      vel: { x: 0, y: cfg.speed * 0.5 },
+      hp: 40,
+      maxHp: 40,
+      size: bossSize,
+      score: 250,
+      alive: true,
+      isBoss: true,
+      bossDashTimer: 3 + Math.random() * 2,
+      bossDashing: 0,
+    };
+    enemiesRef.current.push(boss);
+    screenShakeRef.current = Math.max(screenShakeRef.current, 8);
+    sfx.bossSpawn();
   }
 
   function startGame() {
@@ -220,22 +363,22 @@ export default function MonadShooter() {
   }
 
   function pickEnemyType(t: number): EnemyType {
-    // Difficulty windows
+    // Difficulty windows. Emonad is reserved for the boss spawner.
     const pool: EnemyType[] = ["shramp"];
     if (t >= 10) pool.push("bob");
     if (t >= 20) pool.push("moncock");
-    if (t >= 40) pool.push("emonad");
-    // Weight: later enemies less common
-    const weights: Record<EnemyType, number> = {
+    const weights: Record<Exclude<EnemyType, "emonad">, number> = {
       shramp: 5,
       bob: t >= 10 ? 3 : 0,
       moncock: t >= 20 ? 2 : 0,
-      emonad: t >= 40 ? 1 : 0,
     };
-    const total = pool.reduce((s, k) => s + weights[k], 0);
+    const total = pool.reduce(
+      (s, k) => s + (weights as Record<string, number>)[k],
+      0,
+    );
     let r = Math.random() * total;
     for (const k of pool) {
-      r -= weights[k];
+      r -= (weights as Record<string, number>)[k];
       if (r <= 0) return k;
     }
     return "shramp";
@@ -294,8 +437,10 @@ export default function MonadShooter() {
       dx /= len;
       dy /= len;
     }
-    player.pos.x += dx * player.speed * dt;
-    player.pos.y += dy * player.speed * dt;
+    // Speed boost multiplier (power-up)
+    const speedMult = player.speedTimer > 0 ? 1.5 : 1;
+    player.pos.x += dx * player.speed * speedMult * dt;
+    player.pos.y += dy * player.speed * speedMult * dt;
     player.pos.x = Math.max(player.size / 2, Math.min(VIEW_W - player.size / 2, player.pos.x));
     player.pos.y = Math.max(player.size / 2, Math.min(VIEW_H - player.size / 2, player.pos.y));
 
@@ -304,24 +449,46 @@ export default function MonadShooter() {
     const firing = true; // always auto-fire
     const fireDelay = k.has(" ") ? 0.1 : 0.18;
     if (firing && player.fireCooldown <= 0) {
-      bulletsRef.current.push({
-        pos: { x: player.pos.x, y: player.pos.y - player.size / 2 },
-        vel: { x: 0, y: -680 },
-        r: 5,
-        alive: true,
-      });
+      const bx = player.pos.x;
+      const by = player.pos.y - player.size / 2;
+      // Triple-shot power-up: spread of 3 bullets
+      if (player.tripleTimer > 0) {
+        bulletsRef.current.push(
+          { pos: { x: bx, y: by }, vel: { x: 0, y: -680 }, r: 5, alive: true },
+          { pos: { x: bx, y: by }, vel: { x: -180, y: -660 }, r: 5, alive: true },
+          { pos: { x: bx, y: by }, vel: { x: 180, y: -660 }, r: 5, alive: true },
+        );
+      } else {
+        bulletsRef.current.push({
+          pos: { x: bx, y: by },
+          vel: { x: 0, y: -680 },
+          r: 5,
+          alive: true,
+        });
+      }
+      sfx.shoot();
       player.fireCooldown = fireDelay;
     }
     if (player.iframes > 0) player.iframes -= dt;
+    // Tick power-up timers
+    if (player.tripleTimer > 0) player.tripleTimer = Math.max(0, player.tripleTimer - dt);
+    if (player.speedTimer > 0) player.speedTimer = Math.max(0, player.speedTimer - dt);
 
     // Bullets
     for (const b of bulletsRef.current) {
       b.pos.x += b.vel.x * dt;
       b.pos.y += b.vel.y * dt;
-      if (b.pos.y < -10) b.alive = false;
+      if (
+        b.pos.y < -10 ||
+        b.pos.y > VIEW_H + 10 ||
+        b.pos.x < -10 ||
+        b.pos.x > VIEW_W + 10
+      ) {
+        b.alive = false;
+      }
     }
 
-    // Spawn
+    // Spawn regular enemies
     spawnTimerRef.current -= dt;
     const spawnInterval = Math.max(0.25, 1.1 - t * 0.012);
     if (spawnTimerRef.current <= 0) {
@@ -329,9 +496,67 @@ export default function MonadShooter() {
       spawnEnemy(pickEnemyType(t));
     }
 
+    // === BOSS spawner: every BOSS_SPAWN_INTERVAL seconds ===
+    bossSpawnTimerRef.current -= dt;
+    if (bossSpawnTimerRef.current <= 0) {
+      bossSpawnTimerRef.current = BOSS_SPAWN_INTERVAL;
+      spawnBoss();
+    }
+
+    // === Power-ups update ===
+    for (const pu of powerupsRef.current) {
+      pu.pos.x += pu.vel.x * dt;
+      pu.pos.y += pu.vel.y * dt;
+      pu.life -= dt;
+      if (pu.pos.y > VIEW_H + pu.size || pu.life <= 0) pu.alive = false;
+      // Player pickup check
+      const ddx = pu.pos.x - player.pos.x;
+      const ddy = pu.pos.y - player.pos.y;
+      const rr = (pu.size / 2 + player.size / 2) * 0.85;
+      if (pu.alive && ddx * ddx + ddy * ddy <= rr * rr) {
+        applyPowerUp(pu.kind);
+        pu.alive = false;
+      }
+    }
+
+    // Tick screen-shake and player-hit flash decay
+    if (screenShakeRef.current > 0)
+      screenShakeRef.current = Math.max(0, screenShakeRef.current - dt * 30);
+    if (hitFlashRef.current > 0)
+      hitFlashRef.current = Math.max(0, hitFlashRef.current - dt);
+
     // Enemies
     for (const e of enemiesRef.current) {
       if (!e.alive) continue;
+      // Decay hit-flash overlay timer (visual)
+      if (e.flash && e.flash > 0) e.flash = Math.max(0, e.flash - dt);
+
+      if (e.isBoss) {
+        // === BOSS AI: slow tracker that dashes every 3-5s ===
+        e.bossDashTimer = (e.bossDashTimer ?? 0) - dt;
+        e.bossDashing = (e.bossDashing ?? 0) - dt;
+        const dir = Math.atan2(player.pos.y - e.pos.y, player.pos.x - e.pos.x);
+        if (e.bossDashing > 0) {
+          // mid-dash: high speed toward last-locked direction
+          const sp = 480;
+          e.pos.x += Math.cos(dir) * sp * dt;
+          e.pos.y += Math.sin(dir) * sp * dt;
+        } else {
+          // slow tracking
+          const sp = 80;
+          e.pos.x += Math.cos(dir) * sp * dt;
+          e.pos.y += Math.sin(dir) * sp * dt;
+          if (e.bossDashTimer <= 0) {
+            e.bossDashing = 0.45;
+            e.bossDashTimer = 3 + Math.random() * 2;
+          }
+        }
+        // Boss stays inside the playfield (don't despawn off-screen)
+        e.pos.x = Math.max(e.size / 2, Math.min(VIEW_W - e.size / 2, e.pos.x));
+        e.pos.y = Math.max(e.size / 2, Math.min(VIEW_H - e.size / 2, e.pos.y));
+        continue;
+      }
+
       if (e.type === "shramp") {
         e.pos.y += e.vel.y * dt;
       } else if (e.type === "bob") {
@@ -379,12 +604,23 @@ export default function MonadShooter() {
         if (dx2 * dx2 + dy2 * dy2 <= r * r) {
           b.alive = false;
           e.hp -= 1;
+          // Hit-flash overlay + small particle burst on every bullet hit
+          e.flash = 0.08;
+          spawnParticles(b.pos.x, b.pos.y, "#ffffff", 5);
           if (e.hp <= 0) {
             e.alive = false;
             scoreRef.current += e.score;
             spawnParticles(e.pos.x, e.pos.y, ENEMY_CONFIG[e.type].color, 18);
+            sfx.death();
+            // Power-up drop: 100% from boss, ~18% from regular
+            if (e.isBoss) {
+              spawnPowerUp(e.pos.x, e.pos.y);
+              screenShakeRef.current = Math.max(screenShakeRef.current, 8);
+            } else if (Math.random() < POWERUP_DROP_CHANCE) {
+              spawnPowerUp(e.pos.x, e.pos.y);
+            }
           } else {
-            spawnParticles(b.pos.x, b.pos.y, "#ffffff", 4);
+            sfx.hit();
           }
           break;
         }
@@ -399,8 +635,21 @@ export default function MonadShooter() {
         const dy2 = player.pos.y - e.pos.y;
         const rr = (player.size / 2 + e.size / 2) * 0.7;
         if (dx2 * dx2 + dy2 * dy2 <= rr * rr) {
-          const dmg =
-            e.type === "shramp"
+          // Shield power-up absorbs one hit (boss collision still pushes boss away, doesn't kill it)
+          if (player.shield) {
+            player.shield = false;
+            player.iframes = 0.7;
+            spawnParticles(player.pos.x, player.pos.y, "#4ad6ff", 22);
+            sfx.pickup();
+            if (!e.isBoss) {
+              e.alive = false;
+              spawnParticles(e.pos.x, e.pos.y, ENEMY_CONFIG[e.type].color, 12);
+            }
+            break;
+          }
+          const dmg = e.isBoss
+            ? 25
+            : e.type === "shramp"
               ? 10
               : e.type === "bob"
                 ? 18
@@ -410,8 +659,14 @@ export default function MonadShooter() {
           player.hp -= dmg;
           player.iframes = 0.7;
           spawnParticles(player.pos.x, player.pos.y, "#ff3b6b", 18);
-          e.alive = false;
-          spawnParticles(e.pos.x, e.pos.y, ENEMY_CONFIG[e.type].color, 12);
+          // Trigger screen shake + brief screen flash on player damage
+          screenShakeRef.current = Math.max(screenShakeRef.current, 6);
+          hitFlashRef.current = 0.18;
+          sfx.playerHit();
+          if (!e.isBoss) {
+            e.alive = false;
+            spawnParticles(e.pos.x, e.pos.y, ENEMY_CONFIG[e.type].color, 12);
+          }
           if (player.hp <= 0) {
             player.hp = 0;
             endGame();
@@ -434,6 +689,7 @@ export default function MonadShooter() {
     bulletsRef.current = bulletsRef.current.filter((b) => b.alive);
     enemiesRef.current = enemiesRef.current.filter((e) => e.alive);
     particlesRef.current = particlesRef.current.filter((p) => p.life > 0);
+    powerupsRef.current = powerupsRef.current.filter((p) => p.alive);
 
     // Stars
     for (const s of starsRef.current) {
@@ -459,12 +715,20 @@ export default function MonadShooter() {
   }
 
   function render(ctx: CanvasRenderingContext2D) {
+    // === Screen shake: offset the entire scene by a random amount ===
+    const shake = screenShakeRef.current;
+    const sx = shake > 0 ? (Math.random() - 0.5) * shake : 0;
+    const sy = shake > 0 ? (Math.random() - 0.5) * shake : 0;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+
     // Background gradient
     const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
     grad.addColorStop(0, "#0a0517");
     grad.addColorStop(1, "#1a0b3a");
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillRect(-20, -20, VIEW_W + 40, VIEW_H + 40);
 
     // Stars
     ctx.fillStyle = "rgba(255,255,255,0.7)";
@@ -477,6 +741,18 @@ export default function MonadShooter() {
     const blink = p.iframes > 0 && Math.floor(p.iframes * 20) % 2 === 0;
     if (!blink) {
       drawSprite(ctx, "chog", p.pos.x, p.pos.y, p.size, "#7b2fbe");
+    }
+    // === Shield aura around player when shield power-up is active ===
+    if (p.shield) {
+      ctx.strokeStyle = "rgba(74,214,255,0.9)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, p.size / 2 + 6 + Math.sin(timeRef.current * 8) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(74,214,255,0.12)";
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, p.size / 2 + 6, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Bullets
@@ -495,14 +771,59 @@ export default function MonadShooter() {
     // Enemies
     for (const e of enemiesRef.current) {
       drawSprite(ctx, e.type, e.pos.x, e.pos.y, e.size, ENEMY_CONFIG[e.type].color);
+      // Boss aura
+      if (e.isBoss) {
+        ctx.strokeStyle = "rgba(255,80,140,0.7)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(e.pos.x, e.pos.y, e.size / 2 + 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // Hit-flash overlay (white pulse on damage)
+      if (e.flash && e.flash > 0) {
+        ctx.globalAlpha = Math.min(0.7, e.flash * 8);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(
+          e.pos.x - e.size / 2,
+          e.pos.y - e.size / 2,
+          e.size,
+          e.size,
+        );
+        ctx.globalAlpha = 1;
+      }
       if (e.maxHp > 1) {
         const w = e.size;
         const hpw = (e.hp / e.maxHp) * w;
         ctx.fillStyle = "rgba(0,0,0,0.5)";
         ctx.fillRect(e.pos.x - w / 2, e.pos.y - e.size / 2 - 8, w, 4);
-        ctx.fillStyle = "#5cf07a";
+        ctx.fillStyle = e.isBoss ? "#ff6b8a" : "#5cf07a";
         ctx.fillRect(e.pos.x - w / 2, e.pos.y - e.size / 2 - 8, hpw, 4);
       }
+    }
+
+    // === Power-ups ===
+    for (const pu of powerupsRef.current) {
+      const blinkPU = pu.life < 2 && Math.floor(pu.life * 8) % 2 === 0;
+      if (blinkPU) continue;
+      const color = POWERUP_COLORS[pu.kind];
+      ctx.save();
+      ctx.translate(pu.pos.x, pu.pos.y);
+      ctx.rotate(timeRef.current * 2);
+      ctx.fillStyle = color;
+      ctx.strokeStyle = "white";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const s2 = pu.size;
+      ctx.rect(-s2 / 2, -s2 / 2, s2, s2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "white";
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(POWERUP_LABELS[pu.kind], pu.pos.x, pu.pos.y);
+      ctx.textBaseline = "alphabetic";
     }
 
     // Particles
@@ -513,6 +834,36 @@ export default function MonadShooter() {
       ctx.fillRect(part.pos.x, part.pos.y, part.size, part.size);
     }
     ctx.globalAlpha = 1;
+
+    ctx.restore();
+
+    // === Player-hit screen flash overlay (drawn on top, no shake) ===
+    if (hitFlashRef.current > 0) {
+      ctx.globalAlpha = Math.min(0.45, hitFlashRef.current * 2.5);
+      ctx.fillStyle = "#ff3b6b";
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.globalAlpha = 1;
+    }
+
+    // === Active power-up indicators (top-right of canvas) ===
+    const buffs: { label: string; color: string; t?: number }[] = [];
+    if (p.shield) buffs.push({ label: "SHIELD", color: POWERUP_COLORS.shield });
+    if (p.tripleTimer > 0)
+      buffs.push({ label: `3X ${p.tripleTimer.toFixed(1)}s`, color: POWERUP_COLORS.triple });
+    if (p.speedTimer > 0)
+      buffs.push({ label: `SPD ${p.speedTimer.toFixed(1)}s`, color: POWERUP_COLORS.speed });
+    let by = 36;
+    for (const buff of buffs) {
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillRect(VIEW_W - 110, by, 100, 18);
+      ctx.fillStyle = buff.color;
+      ctx.fillRect(VIEW_W - 110, by, 4, 18);
+      ctx.fillStyle = "white";
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(buff.label, VIEW_W - 100, by + 13);
+      by += 22;
+    }
   }
 
   function drawSprite(
